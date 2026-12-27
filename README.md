@@ -1,16 +1,23 @@
-# Toy Story 3: The Video Game (PC, 2010) – Voice Volume mod + TS3Settings
+# Toy Story 3 PC Original Fixes
 
-In the PC version of Toy Story 3 the voice lines are quiet and easily drowned
-out by the music and sound effects. This mod adds a separate **Voice Volume**
-slider to *Options > Sound Settings*, directly under Music Volume and Sound
-Effect Volume, using the game's own slider graphic.
+Fixes for the original PC version of Toy Story 3: The Video Game (2010). Not
+for the Complete Edition from 2026, which is a different game program.
+
+- **Frame rate:** no 50 fps limit, with the same jumps, mouse and speed.
+- **Flicker:** surfaces on characters no longer flicker through each other.
+- **Missing sounds:** the sounds that three Toy Box areas never play are back.
+- **Voice Volume:** a separate slider in *Options > Sound Settings* for the
+  voices, which are easily drowned out by the music and sound effects.
 
 Also included: **TS3Settings**, a settings editor for Windows and Linux that
 changes all in-game settings (resolution, anti alias, graphic quality, all
 three volumes, mouse sensitivity, vibration, invert Y, key bindings) without
 starting the game.
 
-**Download:** [latest release](https://github.com/NostalgiaRealm/Toy-Story-3-Voice-Volume/releases/latest).
+This project was called *Toy Story 3 Voice Volume* up to 1.2.0. The files in the
+game folder are still named `TS3VoiceVolume`, so updating replaces the old mod.
+
+**Download:** [latest release](https://github.com/NostalgiaRealm/Toy-Story-3-PC-Original-Fixes/releases/latest).
 Install instructions are in `README.txt` inside the zip.
 
 ## What the mod does
@@ -26,7 +33,7 @@ Install instructions are in `README.txt` inside the zip.
   already changed are kept.
 - The voice setting is stored in `TS3VoiceVolume.ini` next to the game.
 
-### Missing Toy Box sounds (new in 1.2.0)
+### Missing Toy Box sounds (1.2.0)
 
 The PC version does not load all sound banks in three Toy Box areas, so many
 sounds never play there (on Windows too; the console versions have them). The
@@ -40,6 +47,16 @@ files are on the disc, and the mod loads them:
 Set `FixMissingSounds=0` in `TS3VoiceVolume.ini` to turn this off. A few music
 tracks that levels ask for (for example `mx_haunted_house`) are not in the PC
 music bank and stay missing.
+
+### Frame rate and flicker (new in 1.3.0)
+
+- The game's 50 fps limit is gone. Jumping, falling, the mouse camera and the
+  aiming camera are corrected so that they behave as at 50 fps.
+- `FrameRateLimit` in `TS3VoiceVolume.ini`: `0` = no limit (at most 500 fps,
+  and the display's refresh rate when vsync is on), `50` = original behaviour,
+  any other number from 30 to 500 = limit to that rate.
+- Surfaces on characters no longer flicker through each other far from the
+  centre of a level. `FixFlicker=0` turns this off.
 
 ### General
 
@@ -57,6 +74,10 @@ music bank and stay missing.
 
 ## Tested
 
+- 1.3.0 (frame rate and flicker): Linux with Wine only. Jumping, walking, the
+  dash, riding Bullseye, the mouse and the aiming camera were measured at 50 fps
+  and at higher rates up to about 200 fps. Not tested: Windows, controllers,
+  vehicles, the shooting gallery and most story levels.
 - Windows 10: 1.2.0 works, including the sound fix. TS3Settings was tested
   there with the retail DVD (1.1.1; unchanged since).
 - Sound fix: Linux, Wine 12.0-rc2, all three areas compared with the fix on

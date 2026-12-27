@@ -1,6 +1,6 @@
-# Reverse-engineering notes – Toy Story 3 (PC) Voice Volume
+# Reverse-engineering notes – Toy Story 3 PC Original Fixes
 
-How the Voice Volume mod works on the inside: which parts of `Game-TS3.exe`
+How the mod works on the inside: which parts of `Game-TS3.exe`
 it touches and why. Written for anyone who wants to port the mod to another
 exe (for example the Steam version) or build on it. No game code is
 reproduced here; the addresses and byte signatures are the same ones
@@ -163,6 +163,45 @@ Still missing, because no bank on the disc has them: the events `gen_glow`,
 `screen_show` and `mag_draw`, the board game bank `gameboard.fev`, and the music
 cues `mx_haunted_house`, `mx_st_daycare_bullseye_race_complete`,
 `mx_st_daycare_car_race_complete` and `mx_westerntownlow`.
+
+### Frame rate (1.3.0)
+
+`0x007BD520` ends every frame. At `0x007BD670` it calls `Sleep(0)` until 20 ms
+have passed since the previous frame. The mod replaces that loop with its own
+limiter. The game's own option `unlimitfps` (`0x01286CC8`) skips the loop too.
+
+The clock (`0x01292D68`, updated by `0x00AE0150`) follows real time in whole
+milliseconds. A frame of 0 ms is counted as 17 ms, so the game would run too fast
+near 1000 fps; that is why the mod stops at 500.
+
+| Address | What depends on the frame rate | Correction |
+| --- | --- | --- |
+| `0x00A82706`, `0x00A82C94` | Character fall (`FUN_00A82080`, on foot and on Bullseye): `v += g*dt; y += v*dt` | `g*(0.02-dt)/2` is added to `v` for the position step only. The sum is the 50 fps curve for any series of frame times. Not at terminal velocity. |
+| `0x00A81C25`, `0x00A81DF1` | The same in the other movement mode (`FUN_00A7F510`) | The same |
+| `0x007C3C90` | Mouse counts per frame -> stick value; the camera uses about value^2 * dt | Counts of the last 20 ms, with the factor the game has at 50 fps (1.195). The aim cursor (caller `0x007C21F2`) has no dt, so it only gets the fixed factor. |
+| `0x006CA870` | Aiming camera: speed * 0.88 per frame (0.3 without input) | Both converted to the frame time; stick gain (`+0xA0`) scaled for the same top speed |
+
+Measured in the running game (Linux, Wine), 50 fps against higher rates:
+
+| | 50 fps | higher, corrected | higher, not corrected |
+| --- | --- | --- | --- |
+| Jump height | 1.4616 | 1.4618-1.4620 (60-193 fps) | 1.5122 (183 fps) |
+| Camera turn, same mouse movement | 68 deg | 63-65 deg (144-183 fps) | 24-25 deg (144-182 fps) |
+| Walking speed | 7.00 | 7.01 (144 fps) | 7.0-7.1 |
+| Dash, highest speed | 18.8-19.0 | 18.7-18.9 (143-167 fps) | not measured |
+
+Not corrected: rigid bodies (Bullet). `0x00BF3A00` steps them with the frame time
+itself, split into parts of at most 20 ms. A ball that Buzz throws is 0.12 higher
+after 15 units of flight at 174 fps than at 50; between 30 and 50 fps the
+original game differs by the same amount.
+
+### Flicker (1.3.0)
+
+World positions are 32-bit floats and the view-projection matrix holds
+translations in the thousands, so far from the origin the depth of close
+surfaces is rounded. `SceneNearPlane` (`0x01267810`, 0.1) magnifies that error;
+the mod sets it to 0.4. A 32-bit depth buffer does not help, because the error is
+already in the vertex positions.
 
 ### Default levels and settings
 

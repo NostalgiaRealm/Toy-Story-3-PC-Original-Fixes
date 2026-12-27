@@ -1,5 +1,7 @@
 /*
- * Toy Story 3: The Video Game (PC, 2010) - Voice Volume mod
+ * Toy Story 3 PC Original Fixes (formerly: Toy Story 3 Voice Volume)
+ * Mod for Toy Story 3: The Video Game (PC, 2010). The file names keep
+ * "TS3VoiceVolume", so that updates replace the old mod and TS3Settings finds it.
  *
  * Adds a "Voice Volume" slider under Music Volume / Sound Effect Volume in
  * Options > Sound Settings, using the game's own slider widget.
@@ -15,6 +17,10 @@
  *  - Toy Box sound fix: loads the sound banks that the PC world list leaves
  *    out for the Haunted House, Space and Glen areas (Lightning Rod, ghosts,
  *    ambience, ...).
+ *  - Flicker fix: moves the scene camera's near plane from 0.1 to 0.4, so
+ *    close surfaces on characters stop flickering far from the world origin.
+ *  - Frame rate: removes the 50 fps limit and corrects falling, the mouse
+ *    camera and the aiming camera, which depended on it.
  *
  * Loaded as an .asi plugin by Ultimate ASI Loader (dinput8.dll).
  * Target: Game-TS3.exe 1.0 (PE timestamp 0x4BF4A2ED). Every patch site is
@@ -27,9 +33,10 @@
 #include <string.h>
 #include <math.h>
 
-#define MOD_VERSION "1.2.0"
+#define MOD_VERSION "1.3.0"
 #define VOICE_KEY   "TS3VV_Scn_VoiceVolume"
 #define VOICE_MAX   (5.0f / 3.0f)   /* slider 100% -> 1.667x, 75% -> 1.25x */
+#define FPS_MAX     500              /* see "Frame rate" below            */
 #define NEW_DEFAULT 0.75f           /* new default Music / SFX level       */
 
 /* ------------------------------------------------------------------ */
@@ -66,6 +73,18 @@
 #define A_DEV_MODELIST_FN   0x007DBC8Au  /* mov eax,[eax+0x214] (mode list)        */
 
 #define A_LOADBANK          0x007A29F0u  /* AudioManager::LoadBank(name, permanent) */
+#define A_SCENE_NEAR        0x01267810u  /* float SceneNearPlane = 0.1 (.data, only read) */
+#define A_SCENE_FAR         0x01267814u  /* float SceneFarPlane = 10000                   */
+#define A_SCENE_NEAR_LOAD   0x006918F0u  /* fld [SceneNearPlane]: scene camera setup      */
+#define A_LIMITER           0x007BD670u  /* end of frame: Sleep(0) until 20 ms have passed */
+#define A_FALL_GRAVITY      0x00A81C25u  /* character fall: v = g*dt + v (g in st0)       */
+#define A_FALL_MOVE         0x00A81DF1u  /* same function: v.y -> position step           */
+#define A_RIDE_GRAVITY      0x00A82706u  /* second movement mode: fstp gravity            */
+#define A_MOUSE_STICK       0x007C3C90u  /* mouse counts of this frame -> stick value     */
+#define A_FRAME_TIME        0x0124744Cu  /* float: frame time, average of 15 frames       */
+#define A_AIM_CAMERA        0x006CA870u  /* shooter camera: speed += stick; speed *= 0.88 */
+#define A_GAME_DT           0x01292D84u  /* float: game time step in seconds              */
+#define A_RIDE_MOVE         0x00A82C94u  /* same function: v.y * dt                       */
 
 /* AudioManager category slots: +0x29C + 4*i */
 enum { CAT_MASTER, CAT_SFX, CAT_DIALOG, CAT_SFX2D, CAT_SFX3D, CAT_MUSIC };
@@ -128,6 +147,8 @@ static volatile DWORD g_changeTick = 0;
 static int     g_installed = 0;
 static int     g_debug     = 0;
 static int     g_fixSounds = 1;              /* load the missing Toy Box banks */
+static int     g_fixFlicker = 1;             /* near plane 0.1 -> 0.4          */
+static int     g_fpsLimit  = 0;              /* 0 = none, 50 = the game's own  */
 
 #pragma pack(push, 1)
 typedef struct { BYTE isSlider, flag; BYTE pad[2]; float step; int value; } SliderState;
@@ -174,16 +195,21 @@ static void load_ini(void)
     if (GetFileAttributesA(g_iniPath) == INVALID_FILE_ATTRIBUTES) {
         FILE *f = fopen(g_iniPath, "w");
         if (f) {
-            fputs("; Toy Story 3 Voice Volume mod " MOD_VERSION "\n"
+            fputs("; Toy Story 3 PC Original Fixes " MOD_VERSION "\n"
                   "; Voice = voice slider position 0.0-1.0 (1.0 = 1.667x the original voice level,\n"
                   ";         0.75 = 1.25x, 0.6 = original level). Changed from the in-game slider.\n"
                   "; LowerOldDefaultsOnce = 1: if a save still has the old 100%/100% Music/Sound\n"
                   ";         levels, lower them to 75% once (OldDefaultsLowered records that it happened).\n"
                   "; FixMissingSounds = 1: load the sound banks the PC version forgets in the Toy Box\n"
                   ";         (Haunted House, Space, Glen). 0 = original behaviour.\n"
+                  "; FixFlicker = 1: stop surfaces on characters flickering through each other.\n"
+                  ";         0 = original behaviour.\n"
+                  "; FrameRateLimit = 0: no 50 fps limit (the display's refresh rate still applies when\n"
+                  ";         vsync is on; 500 is the most the game's millisecond clock can take).\n"
+                  ";         50 = original behaviour, any other number (30-500) = limit to that rate.\n"
                   "; Debug = 1: log volume changes and voice levels to TS3VoiceVolume.log.\n"
                   "; [Display] is written by the mod: the game's resolution list, for TS3Settings.\n"
-                  "[VoiceVolume]\nVoice=0.750\nLowerOldDefaultsOnce=1\nOldDefaultsLowered=0\nFixMissingSounds=1\nDebug=0\n", f);
+                  "[VoiceVolume]\nVoice=0.750\nLowerOldDefaultsOnce=1\nOldDefaultsLowered=0\nFixMissingSounds=1\nFixFlicker=1\nFrameRateLimit=0\nDebug=0\n", f);
             fclose(f);
         }
     }
@@ -194,6 +220,10 @@ static void load_ini(void)
     g_lowerOnce = GetPrivateProfileIntA("VoiceVolume", "LowerOldDefaultsOnce", 1, g_iniPath);
     g_lowered   = GetPrivateProfileIntA("VoiceVolume", "OldDefaultsLowered", 0, g_iniPath);
     g_fixSounds = GetPrivateProfileIntA("VoiceVolume", "FixMissingSounds", 1, g_iniPath);
+    g_fixFlicker = GetPrivateProfileIntA("VoiceVolume", "FixFlicker", 1, g_iniPath);
+    g_fpsLimit  = GetPrivateProfileIntA("VoiceVolume", "FrameRateLimit", 0, g_iniPath);
+    if (g_fpsLimit <= 0 || g_fpsLimit > FPS_MAX) g_fpsLimit = FPS_MAX;
+    if (g_fpsLimit < 30) g_fpsLimit = 30;
     g_debug     = GetPrivateProfileIntA("VoiceVolume", "Debug", 0, g_iniPath);
 }
 
@@ -614,6 +644,222 @@ static void install_sound_fix(void)
     logf_("missing-sounds fix %s", oLoadBank ? "installed" : "FAILED");
 }
 
+/* The game computes world positions in 32-bit floats. Far from the origin (the
+ * Toy Box areas) the rounding error ends up in the depth value, and the near
+ * plane of 0.1 magnifies it until close surfaces swap places every frame. A
+ * near plane of 0.4 (what the game's own shooting-gallery camera uses) makes
+ * the error four times smaller. The game reads this value for every scene
+ * camera and for its depth-based shaders, so changing it once is enough. */
+static void install_flicker_fix(void)
+{
+    static const BYTE sig[] = { 0xD9, 0x05, 0x10, 0x78, 0x26, 0x01, 0xD9, 0x1C, 0x24 };
+    static const float oldNear = 0.1f, oldFar = 10000.0f, newNear = 0.4f;
+    if (!g_fixFlicker) { logf_("flicker fix off (FixFlicker=0)"); return; }
+    if (memcmp((const void *)A_SCENE_NEAR_LOAD, sig, sizeof sig) != 0 ||
+        memcmp((const void *)A_SCENE_NEAR, &oldNear, 4) != 0 ||
+        memcmp((const void *)A_SCENE_FAR, &oldFar, 4) != 0) {
+        logf_("flicker fix not active: unknown camera values");
+        return;
+    }
+    write_code(A_SCENE_NEAR, &newNear, sizeof newNear);
+    logf_("flicker fix installed");
+}
+
+/* ------------------------------------------------------------------ */
+/* Frame rate                                                          */
+/* The PC version waits at the end of every frame until 20 ms have     */
+/* passed (50 fps). Its clock follows real time in whole milliseconds, */
+/* and a frame of 0 ms is counted as 17 ms, so the game would run too  */
+/* fast near 1000 fps: FPS_MAX keeps every frame at 2 ms or more.      */
+/*                                                                     */
+/* Falling characters: v += g*dt; y += v*dt. That makes a jump higher  */
+/* and longer when dt gets smaller. Adding g*(0.02 - dt)/2 to v for    */
+/* the position step gives the 50 fps curve for any frame time.        */
+/* Rigid bodies also step with the frame time (parts of 20 ms at most);*/
+/* the difference there is small and is not corrected.                 */
+/* ------------------------------------------------------------------ */
+static void __cdecl hk_FrameLimit(void)
+{
+    static LONGLONG freq, next;
+    LARGE_INTEGER t;
+    if (!freq) { QueryPerformanceFrequency(&t); freq = t.QuadPart; }
+    LONGLONG step = freq / g_fpsLimit;
+    QueryPerformanceCounter(&t);
+    if (t.QuadPart - next > step) next = t.QuadPart;   /* late: do not catch up */
+    while (t.QuadPart < next) {
+        Sleep(0);
+        QueryPerformanceCounter(&t);
+    }
+    next += step;
+}
+
+static float g_fallCorr;                     /* 0 = no gravity this step       */
+static const float k_origStep = 0.02f, k_half = 0.5f;
+
+/* st0 = g, [ebx+8] = dt; replaces fmul [ebx+8]; fadd [ebp-0x87C] */
+static void __attribute__((naked)) stub_FallGravity(void)
+{
+    __asm__("flds %0\n fsubs 8(%%ebx)\n fmuls %1\n fmul %%st(1),%%st\n fstps %2\n"
+            "fmuls 8(%%ebx)\n fadds -0x87C(%%ebp)\n ret"
+            :: "m"(k_origStep), "m"(k_half), "m"(g_fallCorr));
+}
+/* replaces movss xmm0,[ebp-0x8C4]; movss [ebp-0x8D0],xmm0. No correction at
+   terminal velocity: there the speed was cut from -0x884 to -0x848. */
+static void __attribute__((naked)) stub_FallMove(void)
+{
+    __asm__("movss -0x8C4(%%ebp),%%xmm0\n"
+            "pushl %%eax\n movl -0x884(%%ebp),%%eax\n cmpl -0x848(%%ebp),%%eax\n popl %%eax\n"
+            "jne 1f\n addss %0,%%xmm0\n"
+            "1: movss %%xmm0,-0x8D0(%%ebp)\n movl $0,%0\n ret"
+            :: "m"(g_fallCorr));
+}
+/* st0 = g, [ebp+8] = dt; replaces fstp [ebp-0x1EC] */
+static void __attribute__((naked)) stub_RideGravity(void)
+{
+    __asm__("flds %0\n fsubs 8(%%ebp)\n fmuls %1\n fmul %%st(1),%%st\n fstps %2\n"
+            "fstps -0x1EC(%%ebp)\n ret"
+            :: "m"(k_origStep), "m"(k_half), "m"(g_fallCorr));
+}
+/* replaces movss xmm0,[ebp-0x314]; mulss xmm0,[ebp+8]. [this+0xCC] = terminal
+   velocity, [this+0x28] = velocity added from outside. */
+static void __attribute__((naked)) stub_RideMove(void)
+{
+    __asm__("movss -0x314(%%ebp),%%xmm0\n"
+            "pushl %%eax\n movl -0x43C(%%ebp),%%eax\n"
+            "movss 0xCC(%%eax),%%xmm1\n addss 0x28(%%eax),%%xmm1\n popl %%eax\n"
+            "comiss %%xmm1,%%xmm0\n jbe 1f\n addss %0,%%xmm0\n"
+            "1: mulss 8(%%ebp),%%xmm0\n movl $0,%0\n ret"
+            :: "m"(g_fallCorr));
+}
+
+/* The mouse is turned into a stick value: counts of this frame / range, times
+   0.7 + 0.3 * clamp(33 ms / dt, 1, 10). The camera then uses about value^2 * dt,
+   so the same hand movement turns it by another angle at every frame rate.
+   Below 20 ms the camera gets the counts of the last 20 ms, which is what it saw
+   at 50 fps. The aim cursor adds its value every frame without frame time, so
+   it only needs the fixed 50 fps factor. */
+#define MOUSE_RET_CURSOR 0x007C21F7u
+#define MOUSE_RET_CAMERA 0x007C3775u
+typedef void (__cdecl *tMouseStick)(int, int, float *, float *, float, int, char);
+static tMouseStick oMouseStick;
+typedef struct { LONGLONG t0, t1; int x, y; } MouseStep;
+static struct { MouseStep s[16]; int n; } g_mouse[2];
+
+static void mouse_window(int k, int dx, int dy, float *x, float *y)
+{
+    static LONGLONG win;
+    LARGE_INTEGER t;
+    if (!win) { QueryPerformanceFrequency(&t); win = t.QuadPart / 50; }
+    QueryPerformanceCounter(&t);
+    MouseStep *s = g_mouse[k].s;
+    int last = g_mouse[k].n++ & 15, i;
+    LONGLONG t0 = s[(last + 15) & 15].t1;
+    if (t.QuadPart - t0 > win) t0 = t.QuadPart - win;
+    s[last].t0 = t0; s[last].t1 = t.QuadPart; s[last].x = dx; s[last].y = dy;
+    *x = *y = 0.0f;
+    for (i = 0; i < 16; i++) {                 /* part of each step inside the window */
+        LONGLONG a = t.QuadPart - win, len = s[i].t1 - s[i].t0;
+        if (s[i].t1 <= a || len <= 0) continue;
+        float part = s[i].t0 >= a ? 1.0f : (float)(s[i].t1 - a) / (float)len;
+        *x += part * (float)s[i].x;
+        *y += part * (float)s[i].y;
+    }
+}
+
+static float clamp1(float v) { return v < -1.0f ? -1.0f : v > 1.0f ? 1.0f : v; }
+
+static void __cdecl hk_MouseStick(int dx, int dy, float *ox, float *oy, float sens,
+                                  int range, char comp)
+{
+    DWORD caller = (DWORD)__builtin_return_address(0);
+    if (!comp || range == 0 || *(volatile float *)A_FRAME_TIME >= 0.02f) {
+        oMouseStick(dx, dy, ox, oy, sens, range, comp);
+        return;
+    }
+    float x = (float)dx, y = (float)dy;
+    if (caller != MOUSE_RET_CURSOR)
+        mouse_window(caller == MOUSE_RET_CAMERA ? 0 : 1, dx, dy, &x, &y);
+    sens = sens < 0.0f ? 0.0f : sens > 1.0f ? 1.0f : sens;
+    float k = (0.1f + 0.9f * sens) * (0.7f + 0.3f * (33.0f / 20.0f));
+    *ox = clamp1(x / (float)range) * k;
+    *oy = clamp1(y / (float)range) * k;
+}
+
+/* The aiming camera keeps 88% of its speed per frame (30% without input), so it
+   would react faster at a higher frame rate. Convert both to the frame time and
+   scale the stick so that the top speed, a*r/(1-r), stays the same. */
+static float g_aimMove = 0.88f, g_aimStop = 0.3f;
+static void (__fastcall *oAimCamera)(BYTE *);
+static void __fastcall hk_AimCamera(BYTE *cam)
+{
+    float dt = *(volatile float *)A_GAME_DT, *gain = (float *)(cam + 0xA0), g = *gain;
+    if (dt > 0.0f && dt < 0.02f) {
+        double part = dt / 0.02, keep = pow(0.88, part);
+        g_aimMove = (float)keep;
+        g_aimStop = (float)pow(0.3, part);
+        *gain = (float)(g * (0.88 / 0.12) * (1.0 - keep) / keep);
+    } else {
+        g_aimMove = 0.88f;
+        g_aimStop = 0.3f;
+    }
+    oAimCamera(cam);
+    *gain = g;
+}
+
+static void patch_call(DWORD addr, size_t n, const void *target)
+{
+    BYTE b[16];
+    memset(b, 0x90, sizeof b);
+    b[0] = 0xE8;
+    *(DWORD *)(b + 1) = (DWORD)target - (addr + 5);
+    write_code(addr, b, n);
+}
+
+static void install_frame_rate(void)
+{
+    static const BYTE lim[] = { 0xC7,0x45,0xE4,0x14,0,0,0, 0xE8 };
+    static const BYTE lim2[] = { 0x83,0xFA,0x14, 0x73,0x12 };
+    static const BYTE fg[] = { 0xD8,0x4B,0x08, 0xD8,0x85,0x84,0xF7,0xFF,0xFF, 0xD9,0x9D,0x7C,0xF7,0xFF,0xFF };
+    static const BYTE fm[] = { 0xF3,0x0F,0x10,0x85,0x3C,0xF7,0xFF,0xFF, 0xF3,0x0F,0x11,0x85,0x30,0xF7,0xFF,0xFF };
+    static const BYTE rg[] = { 0xD9,0x9D,0x14,0xFE,0xFF,0xFF };
+    static const BYTE rm[] = { 0xF3,0x0F,0x10,0x85,0xEC,0xFC,0xFF,0xFF, 0xF3,0x0F,0x59,0x45,0x08 };
+    static const BYTE ms[] = { 0x55,0x8B,0xEC,0x83,0xEC,0x24, 0x83,0x7D,0x08,0x00,0x75,0x06, 0x83,0x7D,0x0C,0x00 };
+    static const BYTE ac[] = { 0x55,0x8B,0xEC,0x83,0xEC,0x20, 0x89,0x4D,0xE0, 0xF3,0x0F,0x10,0x05,0x84,0x2D,0x29,0x01 };
+    static const DWORD aimStop[] = { 0x006CA9E2, 0x006CA9FA }, aimMove[] = { 0x006CAA14, 0x006CAA2C };
+    static const BYTE as[] = { 0xF3,0x0F,0x59,0x05,0xAC,0xC5,0x07,0x01 }, am[] = { 0xF3,0x0F,0x59,0x05,0x48,0xB4,0x0C,0x01 };
+    static const BYTE mc[] = { 0xE8,0x99,0x1A,0x00,0x00 };   /* the cursor's call */
+    if (g_fpsLimit == 50) { logf_("frame rate: original 50 fps limit"); return; }
+    if (memcmp((const void *)A_LIMITER, lim, sizeof lim) != 0 ||
+        memcmp((const void *)(A_LIMITER + 0x18), lim2, sizeof lim2) != 0 ||
+        memcmp((const void *)A_FALL_GRAVITY, fg, sizeof fg) != 0 ||
+        memcmp((const void *)A_FALL_MOVE, fm, sizeof fm) != 0 ||
+        memcmp((const void *)A_RIDE_GRAVITY, rg, sizeof rg) != 0 ||
+        memcmp((const void *)A_RIDE_MOVE, rm, sizeof rm) != 0 ||
+        memcmp((const void *)A_MOUSE_STICK, ms, sizeof ms) != 0 ||
+        memcmp((const void *)A_AIM_CAMERA, ac, sizeof ac) != 0 ||
+        memcmp((const void *)aimStop[0], as, 8) != 0 || memcmp((const void *)aimStop[1], as, 8) != 0 ||
+        memcmp((const void *)aimMove[0], am, 8) != 0 || memcmp((const void *)aimMove[1], am, 8) != 0 ||
+        memcmp((const void *)(MOUSE_RET_CURSOR - 5), mc, sizeof mc) != 0) {
+        logf_("frame rate unlock not active: unknown code");
+        return;
+    }
+    patch_call(A_FALL_GRAVITY, 9, (void *)stub_FallGravity);
+    patch_call(A_FALL_MOVE, sizeof fm, (void *)stub_FallMove);
+    patch_call(A_RIDE_GRAVITY, sizeof rg, (void *)stub_RideGravity);
+    patch_call(A_RIDE_MOVE, sizeof rm, (void *)stub_RideMove);
+    int i;
+    for (i = 0; i < 2; i++) {
+        write_ptr(aimStop[i] + 4, &g_aimStop);
+        write_ptr(aimMove[i] + 4, &g_aimMove);
+    }
+    oAimCamera = (void (__fastcall *)(BYTE *))detour(A_AIM_CAMERA, 6, (void *)hk_AimCamera);
+    oMouseStick = (tMouseStick)detour(A_MOUSE_STICK, 6, (void *)hk_MouseStick);
+    static const BYTE skip[] = { 0xEB, 0x30 };         /* past the game's wait loop */
+    write_code(A_LIMITER + 5, skip, sizeof skip);
+    patch_call(A_LIMITER, 5, (void *)hk_FrameLimit);
+    logf_("frame rate limit: %d", g_fpsLimit);
+}
+
 /* ------------------------------------------------------------------ */
 /* Install                                                             */
 /* ------------------------------------------------------------------ */
@@ -711,6 +957,8 @@ static void install(void)
     oApply        = (tApply)detour(A_APPLY_SETTINGS, 9, (void *)hk_Apply);
 
     install_sound_fix();
+    install_flicker_fix();
+    install_frame_rate();
 
     CreateThread(NULL, 0, save_thread, NULL, 0, NULL);
     logf_("installed (voice slider %.3f, gain %.3f)", (double)g_voicePos, (double)g_voiceGain);
@@ -749,9 +997,9 @@ static DWORD WINAPI wait_thread(LPVOID p)
     }
     signatures_ok(1);
     logf_("unsupported Game-TS3.exe: mod not active");
-    MessageBoxA(NULL, "Toy Story 3 Voice Volume mod: this Game-TS3.exe version is not supported.\n"
+    MessageBoxA(NULL, "Toy Story 3 PC Original Fixes: this Game-TS3.exe version is not supported.\n"
                       "The game will run without the voice slider. See TS3VoiceVolume.log.",
-                "TS3 Voice Volume", MB_OK | MB_ICONWARNING);
+                "Toy Story 3 PC Original Fixes", MB_OK | MB_ICONWARNING);
     return 0;
 }
 
@@ -767,7 +1015,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r)
         snprintf(g_logPath, MAX_PATH, "%s.log", g_iniPath);
         strncat(g_iniPath, ".ini", MAX_PATH - strlen(g_iniPath) - 1);
         DeleteFileA(g_logPath);
-        logf_("Toy Story 3 Voice Volume " MOD_VERSION);
+        logf_("Toy Story 3 PC Original Fixes " MOD_VERSION);
         load_ini();
         if (signatures_ok(0)) install();
         else CreateThread(NULL, 0, wait_thread, NULL, 0, NULL);

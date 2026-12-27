@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.3.0 (2026-12-27)
+
+- The project is now called *Toy Story 3 PC Original Fixes* (was: Toy Story 3 Voice
+  Volume). The files keep their names, so updating replaces the old mod.
+- New: no 50 fps limit. The game waits until every frame has taken 20 ms; the
+  mod removes that. With vsync on, the frame rate follows the display (60, 144,
+  240 Hz, ...). The upper limit is 500 fps, because the game's clock counts
+  whole milliseconds.
+- Parts of the game that depended on the frame rate now behave as at 50 fps:
+  - Jumping and falling: without this, jumps get about 3% higher at 180 fps.
+  - Mouse camera: without this, the mouse turns the camera about 64% less at
+    144 fps.
+  - Aiming camera: it slowed down by a fixed part per frame.
+- New: surfaces on characters no longer flicker through each other far from the
+  centre of a level (for example in the Toy Box Space area). The near plane of
+  the camera is 0.4 instead of 0.1.
+- New ini settings `FrameRateLimit` (default 0 = no limit; 50 = original
+  behaviour) and `FixFlicker` (default 1; 0 = original behaviour). An existing
+  `TS3VoiceVolume.ini` can stay as it is.
+- Not corrected: thrown objects fly slightly differently at another frame rate
+  (the original game has the same between 30 and 50 fps).
+- TS3Settings: unchanged.
+
 ## 1.2.0 (2026-12-27)
 
 - New: missing Toy Box sounds restored. The PC version forgets to load some
