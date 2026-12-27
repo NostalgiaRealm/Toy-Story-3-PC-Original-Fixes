@@ -128,6 +128,42 @@ The string lookup function (`0x00B02CF0`) is detoured. For the key
 (`Win32Wii_Scn_MusicVolume`) to find out which of the 15 languages is
 active, and returns the matching "Voice Volume" translation from the mod.
 
+### Missing Toy Box sounds
+
+The PC Toy Box runs on the *Wii* worlds and reads each world's sound banks
+from `FileList_wii.txt` (in `assets/data.zip`). Scripts play sounds by bare
+event name, so an event only exists if its bank is loaded. Three sections are
+wrong:
+
+| World | Problem in the list | Banks the mod adds |
+| --- | --- | --- |
+| `WTWii_Haunted` (and `HauntedHouse*`) | `westerntown.fev` is left out (the console list has it) | `westerntown` |
+| `WTWii_Space` | lists `WTWii_Space.fev`, which is not on the disc | `st_buzzgame_INT`, `westerntown` |
+| `WTWii_Glen` | lists `WTWii_Glen.fev`, which is not on the disc | `tb_enchanted_int`, `westerntown` |
+
+`0x007A29F0` is `AudioManager::LoadBank(name, permanent)`. It returns 0 if the
+bank is already loaded or cannot be opened. The mod detours it: after a call for
+`tb_haunted.fev`, `WTWii_Space.fev` or `WTWii_Glen.fev` it loads the extra banks
+with the same `permanent` flag. On a level change the game unloads every
+non-permanent bank (`0x007A31F0`), so the extra banks go away with the rest.
+This address is checked separately from the other signatures: a mismatch only
+turns this fix off.
+
+Checked in the running game (events the game failed to create, fix off -> on):
+
+- Space: `ambient_global`, `cannon`, `disk_hover_loop2`, `disk_move2`,
+  `Forcefield_wall`, `shield_down`, `weapone_forcefield` -> all created.
+- Glen: `birds_chirping`, `cave_ambience`, `creaking_platform_loop`,
+  `fairy_idles`, `fairy_walk`, `fire_cauldron_loop`, `wings_flap` -> all created
+  (`fairy_walk` allows one playback at a time, so some requests are refused).
+- Haunted House: `haunted_ambience`, `ghost_loop1`, `ghost_appear`, gargoyles
+  -> all created; `lightningrod_fire` is created and starts on every shot.
+
+Still missing, because no bank on the disc has them: the events `gen_glow`,
+`screen_show` and `mag_draw`, the board game bank `gameboard.fev`, and the music
+cues `mx_haunted_house`, `mx_st_daycare_bullseye_race_complete`,
+`mx_st_daycare_car_race_complete` and `mx_westerntownlow`.
+
 ### Default levels and settings
 
 `CGameSettings` holds the options. Offsets used: `+0x08` music volume,

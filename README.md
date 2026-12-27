@@ -15,6 +15,8 @@ Install instructions are in `README.txt` inside the zip.
 
 ## What the mod does
 
+### Voice volume
+
 - The voice slider changes only the voice lines (FMOD event category
   `sfx/dialog`): 0–100% = 0 to 1.667× the original level, default 75% = 1.25×
   (original +25%). Levels above the original go through a gain stage with a
@@ -23,6 +25,24 @@ Install instructions are in `README.txt` inside the zip.
 - Default Music and Sound Effect volume becomes 75% (was 100%); levels you
   already changed are kept.
 - The voice setting is stored in `TS3VoiceVolume.ini` next to the game.
+
+### Missing Toy Box sounds (new in 1.2.0)
+
+The PC version does not load all sound banks in three Toy Box areas, so many
+sounds never play there (on Windows too; the console versions have them). The
+files are on the disc, and the mod loads them:
+
+- **Sid's Haunted House:** Lightning Rod, ghosts, gargoyles, ambience.
+- **Space area:** force fields, cannons, shield, moving discs, ambience.
+- **Enchanted Glen:** fairies, birds, cauldron fire, creaking platforms, cave
+  ambience.
+
+Set `FixMissingSounds=0` in `TS3VoiceVolume.ini` to turn this off. A few music
+tracks that levels ask for (for example `mx_haunted_house`) are not in the PC
+music bank and stay missing.
+
+### General
+
 - Game-TS3.exe is patched in memory only; the file on disk is not changed.
 
 ## Requirements
@@ -37,7 +57,10 @@ Install instructions are in `README.txt` inside the zip.
 
 ## Tested
 
-- Windows 10 with the retail DVD: mod and TS3Settings work.
+- Windows 10 with the retail DVD: mod and TS3Settings work (1.1.1; the 1.2.0
+  sound fix has not been tested there yet).
+- Sound fix: Linux, Wine 12.0-rc2, all three areas compared with the fix on
+  and off, plus leaving and re-entering the Haunted House.
 - Linux, Wine 11.23: menu, slider, saving, voice routing; TS3Settings on
   Fedora (X11 and Wayland) and under Wine.
 

@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.2.0 (2026-12-27)
+
+- New: missing Toy Box sounds restored. The PC version forgets to load some
+  sound banks in three Toy Box areas, on Windows and Linux alike. The sounds
+  are on the disc; the mod now loads them:
+  - Sid's Haunted House: Lightning Rod, ghosts, gargoyles, ambience.
+  - Space area: force fields, cannons, shield, moving discs, ambience.
+  - Enchanted Glen: fairies, birds, cauldron fire, creaking platforms, cave
+    ambience.
+- New ini setting `FixMissingSounds` (default 1; 0 = original behaviour). An
+  existing `TS3VoiceVolume.ini` can stay as it is.
+- Not fixed: a few music tracks that levels ask for but that are not in the PC
+  music bank (for example `mx_haunted_house`).
+- TS3Settings: unchanged.
+
 ## 1.1.1 (2026-12-17)
 
 - Mod: no longer checks code inside the SecuROM section of the retail DVD

@@ -12,6 +12,9 @@
  *    the default 75% position = 1.25x (original voice level +25%).
  *  - New default Music / Sound Effect volume = 75% (was 100%); existing saves
  *    that still have the old 100%/100% defaults are lowered to 75% once.
+ *  - Toy Box sound fix: loads the sound banks that the PC world list leaves
+ *    out for the Haunted House, Space and Glen areas (Lightning Rod, ghosts,
+ *    ambience, ...).
  *
  * Loaded as an .asi plugin by Ultimate ASI Loader (dinput8.dll).
  * Target: Game-TS3.exe 1.0 (PE timestamp 0x4BF4A2ED). Every patch site is
@@ -24,7 +27,7 @@
 #include <string.h>
 #include <math.h>
 
-#define MOD_VERSION "1.1.1"
+#define MOD_VERSION "1.2.0"
 #define VOICE_KEY   "TS3VV_Scn_VoiceVolume"
 #define VOICE_MAX   (5.0f / 3.0f)   /* slider 100% -> 1.667x, 75% -> 1.25x */
 #define NEW_DEFAULT 0.75f           /* new default Music / SFX level       */
@@ -61,6 +64,8 @@
 #define A_RENDERER_PTR      0x012891CCu  /* -> +0xC display device                 */
 #define A_APPLY_DEV         0x00CC2C5Cu  /* in Apply: mov eax,[0x12891CC]; mov ecx,[eax+0xC] */
 #define A_DEV_MODELIST_FN   0x007DBC8Au  /* mov eax,[eax+0x214] (mode list)        */
+
+#define A_LOADBANK          0x007A29F0u  /* AudioManager::LoadBank(name, permanent) */
 
 /* AudioManager category slots: +0x29C + 4*i */
 enum { CAT_MASTER, CAT_SFX, CAT_DIALOG, CAT_SFX2D, CAT_SFX3D, CAT_MUSIC };
@@ -122,6 +127,7 @@ static volatile int   g_dirty = 0;
 static volatile DWORD g_changeTick = 0;
 static int     g_installed = 0;
 static int     g_debug     = 0;
+static int     g_fixSounds = 1;              /* load the missing Toy Box banks */
 
 #pragma pack(push, 1)
 typedef struct { BYTE isSlider, flag; BYTE pad[2]; float step; int value; } SliderState;
@@ -173,9 +179,11 @@ static void load_ini(void)
                   ";         0.75 = 1.25x, 0.6 = original level). Changed from the in-game slider.\n"
                   "; LowerOldDefaultsOnce = 1: if a save still has the old 100%/100% Music/Sound\n"
                   ";         levels, lower them to 75% once (OldDefaultsLowered records that it happened).\n"
+                  "; FixMissingSounds = 1: load the sound banks the PC version forgets in the Toy Box\n"
+                  ";         (Haunted House, Space, Glen). 0 = original behaviour.\n"
                   "; Debug = 1: log volume changes and voice levels to TS3VoiceVolume.log.\n"
                   "; [Display] is written by the mod: the game's resolution list, for TS3Settings.\n"
-                  "[VoiceVolume]\nVoice=0.750\nLowerOldDefaultsOnce=1\nOldDefaultsLowered=0\nDebug=0\n", f);
+                  "[VoiceVolume]\nVoice=0.750\nLowerOldDefaultsOnce=1\nOldDefaultsLowered=0\nFixMissingSounds=1\nDebug=0\n", f);
             fclose(f);
         }
     }
@@ -185,6 +193,7 @@ static void load_ini(void)
     g_voiceGain = g_voicePos * VOICE_MAX;
     g_lowerOnce = GetPrivateProfileIntA("VoiceVolume", "LowerOldDefaultsOnce", 1, g_iniPath);
     g_lowered   = GetPrivateProfileIntA("VoiceVolume", "OldDefaultsLowered", 0, g_iniPath);
+    g_fixSounds = GetPrivateProfileIntA("VoiceVolume", "FixMissingSounds", 1, g_iniPath);
     g_debug     = GetPrivateProfileIntA("VoiceVolume", "Debug", 0, g_iniPath);
 }
 
@@ -554,6 +563,58 @@ static void __fastcall hk_Apply(void *settings, void *edx, unsigned flags)
 }
 
 /* ------------------------------------------------------------------ */
+/* Toy Box sound fix                                                   */
+/* ------------------------------------------------------------------ */
+/* The PC Toy Box runs on the Wii worlds and takes each world's sound banks
+ * from FileList_wii.txt (in assets/data.zip). For three areas that list
+ * leaves out a bank the area needs, or names one that is not on the disc.
+ * The sounds themselves are on the disc, in other banks: load those right
+ * after the listed one. LoadBank skips banks that are already loaded. */
+typedef int (__fastcall *tLoadBank)(void *mgr, void *edx, const char *name, int permanent);
+static tLoadBank oLoadBank;
+
+static const struct { const char *listed, *extra[2]; } k_banks[] = {
+    { "tb_haunted.fev",  { "westerntown.fev",      NULL } },
+    { "WTWii_Space.fev", { "st_buzzgame_INT.fev",  "westerntown.fev" } },
+    { "WTWii_Glen.fev",  { "tb_enchanted_int.fev", "westerntown.fev" } },
+};
+
+static int __fastcall hk_LoadBank(void *mgr, void *edx, const char *name, int permanent)
+{
+    /* match first: the original may change the caller's name buffer */
+    int hit = -1;
+    if (name) {
+        const char *base = strrchr(name, '\\');
+        base = base ? base + 1 : name;
+        for (size_t i = 0; i < sizeof k_banks / sizeof k_banks[0]; i++)
+            if (_stricmp(base, k_banks[i].listed) == 0) hit = (int)i;
+    }
+    int ret = oLoadBank(mgr, edx, name, permanent);
+    for (int j = 0; hit >= 0 && j < 2 && k_banks[hit].extra[j]; j++) {
+        char bank[64];                                    /* writable copy */
+        snprintf(bank, sizeof bank, "%s", k_banks[hit].extra[j]);
+        int ok = oLoadBank(mgr, edx, bank, permanent) & 0xFF;
+        logf_("missing sounds: %s -> %s %s", k_banks[hit].listed, k_banks[hit].extra[j],
+              ok ? "loaded" : "already loaded or not found");
+    }
+    return ret;
+}
+
+/* Checked on its own, so a mismatch here never disables the voice slider. */
+static void install_sound_fix(void)
+{
+    static const BYTE sig[] = { 0x55, 0x8B, 0xEC, 0x81, 0xEC, 0x7C, 0x0D, 0x00, 0x00,
+                                0x89, 0x8D, 0x8C, 0xF2, 0xFF, 0xFF };
+    if (!g_fixSounds) { logf_("missing-sounds fix off (FixMissingSounds=0)"); return; }
+    if (memcmp((const void *)A_LOADBANK, sig, sizeof sig) != 0) {
+        logf_("missing-sounds fix not active: unknown code at %08lX", (unsigned long)A_LOADBANK);
+        return;
+    }
+    oLoadBank = (tLoadBank)detour(A_LOADBANK, 9, (void *)hk_LoadBank);
+    logf_("missing-sounds fix %s", oLoadBank ? "installed" : "FAILED");
+}
+
+/* ------------------------------------------------------------------ */
 /* Install                                                             */
 /* ------------------------------------------------------------------ */
 typedef struct { DWORD addr; const char *hex; } Sig;
@@ -648,6 +709,8 @@ static void install(void)
     write_ptr(A_SND_VTABLE + 0xD0, (void *)hk_Tick);
     oLocalize     = (tLocalize)detour(A_LOCALIZE, 9, (void *)hk_Localize);
     oApply        = (tApply)detour(A_APPLY_SETTINGS, 9, (void *)hk_Apply);
+
+    install_sound_fix();
 
     CreateThread(NULL, 0, save_thread, NULL, 0, NULL);
     logf_("installed (voice slider %.3f, gain %.3f)", (double)g_voicePos, (double)g_voiceGain);
