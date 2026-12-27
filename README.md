@@ -57,8 +57,8 @@ music bank and stay missing.
 
 ## Tested
 
-- Windows 10 with the retail DVD: mod and TS3Settings work (1.1.1; the 1.2.0
-  sound fix has not been tested there yet).
+- Windows 10: 1.2.0 works, including the sound fix. TS3Settings was tested
+  there with the retail DVD (1.1.1; unchanged since).
 - Sound fix: Linux, Wine 12.0-rc2, all three areas compared with the fix on
   and off, plus leaving and re-entering the Haunted House.
 - Linux, Wine 11.23: menu, slider, saving, voice routing; TS3Settings on
