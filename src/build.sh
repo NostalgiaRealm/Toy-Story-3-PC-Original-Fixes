@@ -5,5 +5,5 @@ cd "$(dirname "$0")"
 mkdir -p ../build
 i686-w64-mingw32-gcc -O2 -Wall -Wextra -std=gnu11 -shared -s \
   -static-libgcc -Wl,--enable-stdcall-fixup \
-  -o ../build/TS3VoiceVolume.asi ts3voice.c -lm
+  -o ../build/TS3VoiceVolume.asi ts3voice.c -lm -lshell32
 echo built ../build/TS3VoiceVolume.asi

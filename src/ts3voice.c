@@ -21,19 +21,31 @@
  *    close surfaces on characters stop flickering far from the world origin.
  *  - Frame rate: removes the 50 fps limit and corrects falling, the mouse
  *    camera and the aiming camera, which depended on it.
+ *  - Display: offers every mode of the monitor (the game only knows 15 sizes
+ *    up to 1600x900 and shows 8), at the desktop's refresh rate instead of
+ *    75/60 Hz, and starts at the desktop resolution.
+ *  - Gamepad: moves the cursor on the title and profile screens, where the
+ *    game only listens to the mouse.
+ *  - Stutter: the main thread may use every processor core, not only the first.
+ *  - Save folder: works when the user name has characters outside the Windows
+ *    code page, or when the Documents folder does not exist.
  *
  * Loaded as an .asi plugin by Ultimate ASI Loader (dinput8.dll).
- * Target: Game-TS3.exe 1.0 (PE timestamp 0x4BF4A2ED). Every patch site is
+ * Target: Game-TS3.exe 1.0 (PE timestamp 0x4BF5052D). Every patch site is
  * byte-verified first; on any mismatch the mod patches nothing and logs why.
  *
  * Build: i686-w64-mingw32-gcc (see build.sh)
  */
+#define COBJMACROS
 #include <windows.h>
+#include <shlobj.h>
+#include <d3d9.h>
+#include <xinput.h>
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
 
-#define MOD_VERSION "1.3.0"
+#define MOD_VERSION "1.4.0"
 #define VOICE_KEY   "TS3VV_Scn_VoiceVolume"
 #define VOICE_MAX   (5.0f / 3.0f)   /* slider 100% -> 1.667x, 75% -> 1.25x */
 #define FPS_MAX     500              /* see "Frame rate" below            */
@@ -85,6 +97,23 @@
 #define A_AIM_CAMERA        0x006CA870u  /* shooter camera: speed += stick; speed *= 0.88 */
 #define A_GAME_DT           0x01292D84u  /* float: game time step in seconds              */
 #define A_RIDE_MOVE         0x00A82C94u  /* same function: v.y * dt                       */
+#define A_BUILD_MODES       0x007DB7D0u  /* device: build the mode list(table, count)     */
+#define A_SET_MODE          0x007DBF40u  /* device: SetMode(adapter, index) -> d3d params  */
+#define A_MODE_PUSH         0x00855D70u  /* mode list: push_back(int **entry)             */
+#define A_LIST_OPEN         0x0056E7A0u  /* graphics screen: open the drop-down (jump)     */
+#define A_LIST_PICK         0x0056E9E0u  /* graphics screen: row clicked (jump)            */
+#define A_LIST_TEXT         0x0056DE50u  /* text of mode i, "WxH" (jump)                   */
+#define A_LIST_ADD          0x0059DA30u  /* drop-down: add a row, ten at most (jump)       */
+#define A_LIST_ROW          0x0059DC80u  /* drop-down: clicked row, -1 = none (jump)       */
+#define A_LIST_ITEM         0x00585670u  /* menu: selected line; +1 enabled, +8 number     */
+#define A_SETTINGS          0x01299300u  /* profile settings*: +0x20 mode, +0x24 anti-alias */
+#define A_START_MODE        0x010E23E8u  /* start size {w,h}[aspect 0..2][card class 0..2] */
+#define A_START_MODE_LOAD   0x007DC7D9u  /* mov ecx,[ecx+eax*8+start size+4]              */
+#define A_INPUT_MGR         0x01286CA8u  /* input manager*; vtable +0x68: assigned players */
+#define A_INPUT_USERS_LOAD  0x0055D1D9u  /* title screen: that call, used as signature     */
+#define A_PIN_MAIN          0x007CF5F8u  /* SetThreadAffinityMask(GetCurrentThread(), 1) */
+#define A_SAVE_DIR_FN       0x007BDA40u  /* writes Documents\\...\\Toy Story 3\\ to:      */
+#define A_SAVE_DIR          0x01286B98u  /* char[0x104]                                   */
 
 /* AudioManager category slots: +0x29C + 4*i */
 enum { CAT_MASTER, CAT_SFX, CAT_DIALOG, CAT_SFX2D, CAT_SFX3D, CAT_MUSIC };
@@ -149,6 +178,10 @@ static int     g_debug     = 0;
 static int     g_fixSounds = 1;              /* load the missing Toy Box banks */
 static int     g_fixFlicker = 1;             /* near plane 0.1 -> 0.4          */
 static int     g_fpsLimit  = 0;              /* 0 = none, 50 = the game's own  */
+static int     g_moreModes = 1;              /* all display modes + refresh    */
+static int     g_padMenus  = 1;              /* gamepad on the start screens   */
+static int     g_allCores  = 1;              /* do not pin the main thread     */
+static int     g_fixSaveDir = 1;             /* Unicode-safe save folder       */
 
 #pragma pack(push, 1)
 typedef struct { BYTE isSlider, flag; BYTE pad[2]; float step; int value; } SliderState;
@@ -207,9 +240,17 @@ static void load_ini(void)
                   "; FrameRateLimit = 0: no 50 fps limit (the display's refresh rate still applies when\n"
                   ";         vsync is on; 500 is the most the game's millisecond clock can take).\n"
                   ";         50 = original behaviour, any other number (30-500) = limit to that rate.\n"
+                  "; MoreResolutions = 1: offer all resolutions of the monitor, use the desktop's refresh\n"
+                  ";         rate and start at the desktop resolution. 0 = original behaviour.\n"
+                  "; GamepadInStartMenu = 1: use the gamepad on the title and profile screens too\n"
+                  ";         (left stick = cursor, A = click). 0 = original behaviour.\n"
+                  "; AllProcessorCores = 1: do not tie the game to the first processor core (less stutter).\n"
+                  ";         0 = original behaviour.\n"
+                  "; FixSaveFolder = 1: make saving work with any Windows user name and with a missing\n"
+                  ";         Documents folder. 0 = original behaviour.\n"
                   "; Debug = 1: log volume changes and voice levels to TS3VoiceVolume.log.\n"
                   "; [Display] is written by the mod: the game's resolution list, for TS3Settings.\n"
-                  "[VoiceVolume]\nVoice=0.750\nLowerOldDefaultsOnce=1\nOldDefaultsLowered=0\nFixMissingSounds=1\nFixFlicker=1\nFrameRateLimit=0\nDebug=0\n", f);
+                  "[VoiceVolume]\nVoice=0.750\nLowerOldDefaultsOnce=1\nOldDefaultsLowered=0\nFixMissingSounds=1\nFixFlicker=1\nFrameRateLimit=0\nMoreResolutions=1\nGamepadInStartMenu=1\nAllProcessorCores=1\nFixSaveFolder=1\nDebug=0\n", f);
             fclose(f);
         }
     }
@@ -224,6 +265,10 @@ static void load_ini(void)
     g_fpsLimit  = GetPrivateProfileIntA("VoiceVolume", "FrameRateLimit", 0, g_iniPath);
     if (g_fpsLimit <= 0 || g_fpsLimit > FPS_MAX) g_fpsLimit = FPS_MAX;
     if (g_fpsLimit < 30) g_fpsLimit = 30;
+    g_moreModes = GetPrivateProfileIntA("VoiceVolume", "MoreResolutions", 1, g_iniPath);
+    g_padMenus  = GetPrivateProfileIntA("VoiceVolume", "GamepadInStartMenu", 1, g_iniPath);
+    g_allCores  = GetPrivateProfileIntA("VoiceVolume", "AllProcessorCores", 1, g_iniPath);
+    g_fixSaveDir = GetPrivateProfileIntA("VoiceVolume", "FixSaveFolder", 1, g_iniPath);
     g_debug     = GetPrivateProfileIntA("VoiceVolume", "Debug", 0, g_iniPath);
 }
 
@@ -666,6 +711,67 @@ static void install_flicker_fix(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Gamepad on the start screens                                        */
+/* The title, profile and portrait screens and the question "keyboard  */
+/* or gamepad?" only have mouse buttons. The game assigns a device to  */
+/* player 1 when a profile is loaded; until then, let the pad move the */
+/* mouse cursor (left stick, d-pad) and click (A).                     */
+/* Called once per frame on the game's main thread.                    */
+/* ------------------------------------------------------------------ */
+static int g_padOn = 0;
+static void __cdecl pad_tick(void)
+{
+    typedef DWORD (WINAPI *tGetState)(DWORD, XINPUT_STATE *);
+    static tGetState getState;
+    static DWORD nextScan, lastMove, pad = 4;
+    static int held;
+    static float restX, restY;
+    void *in = *(void **)A_INPUT_MGR;
+    if (!g_padOn || !in) return;
+    XINPUT_STATE st;
+    DWORD now = GetTickCount(), pid = 0;
+    int start = ((int (__fastcall *)(void *, void *))(*(void ***)in)[0x68 / 4])(in, NULL) == 0;
+    if (start) GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+    if (pid != GetCurrentProcessId()) start = 0;
+    if (!start && !held) { lastMove = now; return; }
+    if (!getState) {
+        HMODULE x = GetModuleHandleA("xinput1_3.dll");
+        getState = x ? (tGetState)GetProcAddress(x, "XInputGetState") : NULL;
+        if (!getState) { g_padOn = 0; return; }
+    }
+    memset(&st, 0, sizeof st);
+    if (pad > 3 || getState(pad, &st) != ERROR_SUCCESS) {      /* asking for absent pads is slow */
+        memset(&st, 0, sizeof st);
+        pad = 4;
+        if ((LONG)(now - nextScan) >= 0) {
+            nextScan = now + 2000;
+            for (DWORD i = 0; i < 4 && pad == 4; i++) if (getState(i, &st) == ERROR_SUCCESS) pad = i;
+        }
+    }
+    WORD b = start ? st.Gamepad.wButtons : 0;
+    float x = st.Gamepad.sThumbLX / 32767.0f, y = -st.Gamepad.sThumbLY / 32767.0f;
+    float len = sqrtf(x * x + y * y);
+    if (len < 0.25f) x = y = 0.0f;                             /* dead zone */
+    else { float k = (len - 0.25f) / 0.75f; k = (k > 1.0f ? 1.0f : k) / len; x *= k; y *= k; }
+    if (b & XINPUT_GAMEPAD_DPAD_LEFT)  x = -0.6f;
+    if (b & XINPUT_GAMEPAD_DPAD_RIGHT) x = 0.6f;
+    if (b & XINPUT_GAMEPAD_DPAD_UP)    y = -0.6f;
+    if (b & XINPUT_GAMEPAD_DPAD_DOWN)  y = 0.6f;
+    DWORD ms = now - lastMove; lastMove = now;
+    if (ms > 50) ms = 50;
+    if (start && (x != 0.0f || y != 0.0f)) {                   /* full stick: 0.8 screen height/s */
+        float step = 0.0008f * (float)GetSystemMetrics(SM_CYSCREEN) * (float)ms;
+        POINT c;
+        restX += x * step; restY += y * step;
+        int dx = (int)restX, dy = (int)restY;
+        restX -= (float)dx; restY -= (float)dy;
+        if ((dx || dy) && GetCursorPos(&c)) SetCursorPos(c.x + dx, c.y + dy);
+    }
+    int a = (b & XINPUT_GAMEPAD_A) != 0;
+    if (a != held) { held = a; mouse_event(a ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP, 0, 0, 0, 0); }
+}
+
+/* ------------------------------------------------------------------ */
 /* Frame rate                                                          */
 /* The PC version waits at the end of every frame until 20 ms have     */
 /* passed (50 fps). Its clock follows real time in whole milliseconds, */
@@ -680,6 +786,7 @@ static void install_flicker_fix(void)
 /* ------------------------------------------------------------------ */
 static void __cdecl hk_FrameLimit(void)
 {
+    pad_tick();
     static LONGLONG freq, next;
     LARGE_INTEGER t;
     if (!freq) { QueryPerformanceFrequency(&t); freq = t.QuadPart; }
@@ -861,6 +968,314 @@ static void install_frame_rate(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Display modes                                                       */
+/* The game only accepts sizes from its own table of 15 (640x480 up to */
+/* 1600x900), needs them at 75 or 60 Hz, stops after eight, and always */
+/* asks for 75 or 60 Hz. Its best defaults are for cards with pixel    */
+/* shader 4, which Direct3D 9 never reports, so nobody gets them.      */
+/*                                                                     */
+/* The save stores the resolution as an index into the list, so the    */
+/* game's own entries stay first and the monitor's others follow.      */
+/* ------------------------------------------------------------------ */
+#define DEV_D3D(d)     (*(IDirect3D9 **)((d) + 0x0C))
+#define DEV_ADAPTER(d) (*(UINT *)((d) + 0x170))
+#define DEV_CLASS(d)   (*(int *)((d) + 0x260))
+#define MODES_MAX      40
+typedef struct { int w, h, hz, fmt; } Mode;            /* as in the game's table */
+static Mode g_modes[MODES_MAX];
+static D3DDISPLAYMODE g_desktop;
+typedef void (__fastcall *tBuildModes)(BYTE *dev, void *edx, const Mode *table, int n);
+typedef void (__fastcall *tModePush)(void *list, void *edx, Mode **entry);
+static tBuildModes oBuildModes;
+
+static int mode_count(BYTE *dev, int ***items)
+{
+    BYTE *list = *(BYTE **)(dev + 0x214);
+    *items = *(int ***)(list + 0xC);
+    return (int)(*(int ***)(list + 0x10) - *items);
+}
+
+/* The drop-down has room for ten rows and cannot scroll. With more modes than
+ * fit, show pages of eight and a "..." row that opens the next page. Sizes with
+ * the shape of the desktop come first, large to small. */
+#define PAGE_ROWS 8
+typedef char *(__fastcall *tListText)(void *self, void *edx, int i);
+typedef char (__fastcall *tListAdd)(void *drop, void *edx, const char *text);
+typedef int  (__fastcall *tListRow)(void *drop);
+typedef void (__fastcall *tListOpen)(BYTE *scr, void *edx, int item);
+typedef void (__fastcall *tListPick)(BYTE *scr);
+static tListText oListText;
+static tListAdd  oListAdd;
+static tListRow  oListRow;
+static tListOpen oListOpen;
+static tListPick oListPick;
+static BYTE     *g_dev;
+static int       g_pageMap[MODES_MAX + 16], g_pageN, g_page, g_pageBusy, g_pageNext;
+
+static int mode_before(const int *a, const int *b)
+{
+    int dw = (int)g_desktop.Width, dh = (int)g_desktop.Height;
+    int sa = abs(a[0] * dh - a[1] * dw) * 100 <= a[1] * dw, sb = abs(b[0] * dh - b[1] * dw) * 100 <= b[1] * dw;
+    if (sa != sb) return sa;
+    return a[0] != b[0] ? a[0] > b[0] : a[1] > b[1];
+}
+static int list_is_modes(BYTE *scr)
+{
+    BYTE *item = ((BYTE *(__fastcall *)(void *, void *, int))A_LIST_ITEM)(*(void **)(scr + 0x1EC), NULL, 0);
+    return item && item[1] && *(int *)(item + 8) == 0;
+}
+static char *__fastcall hk_ListText(void *self, void *edx, int i)
+{
+    static char more[] = "...";
+    if (g_pageBusy != 1) return oListText(self, edx, i);
+    int k = g_page * PAGE_ROWS + i;
+    int rows = g_pageN - g_page * PAGE_ROWS;
+    if (rows > PAGE_ROWS) rows = PAGE_ROWS;
+    if (i > rows) return NULL;
+    return i == rows ? more : oListText(self, edx, g_pageMap[k]);
+}
+static char __fastcall hk_ListAdd(void *drop, void *edx, const char *text)
+{
+    if (g_pageBusy == 1 && !text) return 0;
+    return oListAdd(drop, edx, text);
+}
+static int __fastcall hk_ListRow(void *drop)
+{
+    int row = oListRow(drop);
+    if (g_pageBusy != 2 || row < 0) return row;
+    int k = g_page * PAGE_ROWS + row;
+    if (row >= PAGE_ROWS || k >= g_pageN) {
+        /* the game copies the clicked row to the box: let it copy the current size */
+        lstrcpynA((char *)drop + 0x2278 + row * 0x20, oListText(NULL, NULL, *(int *)(*(BYTE **)A_SETTINGS + 0x20)), 0x20);
+        g_pageNext = 1;
+        return -1;
+    }
+    return g_pageMap[k];
+}
+static void list_open(BYTE *scr, int item, int page)
+{
+    int **items, n, i, j;
+    if (!g_dev || !list_is_modes(scr) || (n = mode_count(g_dev, &items)) <= PAGE_ROWS + 1 ||
+        n > (int)(sizeof g_pageMap / sizeof *g_pageMap)) { g_pageN = 0; oListOpen(scr, NULL, item); return; }
+    for (i = 0; i < n; i++) {
+        for (j = i; j > 0 && mode_before(items[i], items[g_pageMap[j-1]]); j--) g_pageMap[j] = g_pageMap[j-1];
+        g_pageMap[j] = i;
+    }
+    /* every page ends with "..."; the last one leads back to the first */
+    g_pageN = n;
+    g_page = page * PAGE_ROWS < n ? page : 0;
+    g_pageBusy = 1;
+    oListOpen(scr, NULL, item);
+    g_pageBusy = 0;
+}
+static void __fastcall hk_ListOpen(BYTE *scr, void *edx, int item) { (void)edx; list_open(scr, item, 0); }
+static void __fastcall hk_ListPick(BYTE *scr)
+{
+    g_pageNext = 0;
+    g_pageBusy = g_pageN && list_is_modes(scr) ? 2 : 0;
+    oListPick(scr);
+    g_pageBusy = 0;
+    if (g_pageNext) list_open(scr, 0, g_page + 1);
+}
+static void *swap_jump(DWORD addr, void *hook)
+{
+    void *old = (void *)(addr + 5 + *(LONG *)(addr + 1));
+    write_rel(addr, 0xE9, hook);
+    return old;
+}
+static void install_mode_list(void)
+{
+    static const DWORD jumps[] = { A_LIST_OPEN, A_LIST_PICK, A_LIST_TEXT, A_LIST_ADD, A_LIST_ROW };
+    static const DWORD to[] = { 0x012D1B30u, 0x012D1F10u, 0x012D1830u, 0x012D5CB0u, 0x0051B750u };
+    for (int i = 0; i < 5; i++)
+        if (*(BYTE *)jumps[i] != 0xE9 || jumps[i] + 5 + *(LONG *)(jumps[i] + 1) != to[i]) {
+            logf_("display list paging not active: unknown code");
+            return;
+        }
+    oListOpen = (tListOpen)swap_jump(A_LIST_OPEN, (void *)hk_ListOpen);
+    oListPick = (tListPick)swap_jump(A_LIST_PICK, (void *)hk_ListPick);
+    oListText = (tListText)swap_jump(A_LIST_TEXT, (void *)hk_ListText);
+    oListAdd  = (tListAdd)swap_jump(A_LIST_ADD, (void *)hk_ListAdd);
+    oListRow  = (tListRow)swap_jump(A_LIST_ROW, (void *)hk_ListRow);
+}
+
+static void __fastcall hk_BuildModes(BYTE *dev, void *edx, const Mode *table, int n)
+{
+    g_dev = dev;
+    oBuildModes(dev, edx, table, n);
+    IDirect3D9 *d3d = DEV_D3D(dev);
+    UINT ad = DEV_ADAPTER(dev), total = IDirect3D9_GetAdapterModeCount(d3d, ad, D3DFMT_X8R8G8B8);
+    int **items, have = mode_count(dev, &items), add = 0, i;
+    for (UINT m = 0; m < total && add < MODES_MAX; m++) {
+        D3DDISPLAYMODE dm;
+        if (FAILED(IDirect3D9_EnumAdapterModes(d3d, ad, D3DFMT_X8R8G8B8, m, &dm))) continue;
+        int w = (int)dm.Width, h = (int)dm.Height, known = w < 1280 || h < 720;
+        for (i = 0; i < have && !known; i++) known = items[i][0] == w && items[i][1] == h;
+        for (i = 0; i < add && !known; i++) known = g_modes[i].w == w && g_modes[i].h == h;
+        if (known) continue;
+        for (i = add++; i > 0 && (g_modes[i-1].w > w || (g_modes[i-1].w == w && g_modes[i-1].h > h)); i--)
+            g_modes[i] = g_modes[i-1];
+        g_modes[i] = (Mode){ w, h, 60, D3DFMT_X8R8G8B8 };
+    }
+    for (i = 0; i < add; i++) {
+        Mode *e = &g_modes[i];
+        ((tModePush)A_MODE_PUSH)(*(void **)(dev + 0x214), NULL, &e);
+    }
+    /* start size and defaults of a new save: top class, at the desktop size */
+    int known = SUCCEEDED(IDirect3D9_GetAdapterDisplayMode(d3d, ad, &g_desktop));
+    if (DEV_CLASS(dev) == 1 && known) {
+        have = mode_count(dev, &items);
+        for (i = 0; i < have; i++) {
+            if (items[i][0] != (int)g_desktop.Width || items[i][1] != (int)g_desktop.Height) continue;
+            for (int a = 0; a < 3; a++) write_code(A_START_MODE + a * 0x18 + 0x10, items[i], 8);
+            DEV_CLASS(dev) = 2;
+            break;
+        }
+    }
+    logf_("display modes: %d added, desktop %ux%u %u Hz", add, g_desktop.Width, g_desktop.Height,
+          g_desktop.RefreshRate);
+}
+
+static char __fastcall hk_SetMode(BYTE *dev, void *edx, int adapter, int index)
+{
+    (void)edx; (void)adapter;
+    int **items, n = mode_count(dev, &items);
+    if (index < 0 || index >= n) return 0;
+    int w = items[index][0], h = items[index][1];
+    UINT ad = DEV_ADAPTER(dev), best = 0;
+    UINT total = IDirect3D9_GetAdapterModeCount(DEV_D3D(dev), ad, D3DFMT_X8R8G8B8);
+    for (UINT m = 0; m < total; m++) {                 /* desktop rate, else the highest */
+        D3DDISPLAYMODE dm;
+        if (FAILED(IDirect3D9_EnumAdapterModes(DEV_D3D(dev), ad, D3DFMT_X8R8G8B8, m, &dm))) continue;
+        if ((int)dm.Width != w || (int)dm.Height != h) continue;
+        if (dm.RefreshRate == g_desktop.RefreshRate) { best = dm.RefreshRate; break; }
+        if (dm.RefreshRate > best) best = dm.RefreshRate;
+    }
+    if (!best) return 0;
+    *(int *)(dev + 0x34) = *(int *)(dev + 0x190) = *(int *)(dev + 0x1C8) = w;
+    *(int *)(dev + 0x38) = *(int *)(dev + 0x194) = *(int *)(dev + 0x1CC) = h;
+    *(UINT *)(dev + 0x1F8) = best;
+    logf_("display mode %d: %dx%d %u Hz", index, w, h, best);
+    return 1;
+}
+
+static void install_display(void)
+{
+    static const BYTE bm[] = { 0x55,0x8B,0xEC,0x81,0xEC,0x4C,0x01,0,0, 0x89,0x8D,0xC0,0xFE,0xFF,0xFF };
+    static const BYTE sm[] = { 0x55,0x8B,0xEC,0x83,0xEC,0x28,0x89,0x4D,0xD8,0x8B,0x45,0x08,0x50,0x8B,0x4D,0xD8 };
+    static const BYTE st[] = { 0x8B,0x8C,0xC1,0xEC,0x23,0x0E,0x01 };
+    static const BYTE pu[] = { 0x55,0x8B,0xEC };
+    if (!g_moreModes) { logf_("display fix off (MoreResolutions=0)"); return; }
+    if (memcmp((const void *)A_BUILD_MODES, bm, sizeof bm) != 0 ||
+        memcmp((const void *)A_SET_MODE, sm, sizeof sm) != 0 ||
+        memcmp((const void *)A_START_MODE_LOAD, st, sizeof st) != 0 ||
+        memcmp((const void *)A_MODE_PUSH, pu, sizeof pu) != 0) {
+        logf_("display fix not active: unknown code");
+        return;
+    }
+    oBuildModes = (tBuildModes)detour(A_BUILD_MODES, 9, (void *)hk_BuildModes);
+    write_rel(A_SET_MODE, 0xE9, (void *)hk_SetMode);
+    install_mode_list();
+    logf_("display fix installed");
+}
+
+/* With the 50 fps limit on, the frame hook is the call inside the game's wait
+ * code; otherwise hk_FrameLimit does it. */
+static void *g_origTimer;
+static void (__cdecl *g_padTickPtr)(void) = pad_tick;
+static void __attribute__((naked)) stub_FrameTimer(void)
+{
+    __asm__("pushal\n call *%0\n popal\n jmp *%1" :: "m"(g_padTickPtr), "m"(g_origTimer));
+}
+static void install_pad(void)
+{
+    static const BYTE sig[] = { 0x8B,0x0D,0xA8,0x6C,0x28,0x01, 0x89,0x4D,0xCC, 0x8B,0x55,0xCC, 0x8B,0x02,
+                                0x8B,0x4D,0xCC, 0x8B,0x50,0x68, 0xFF,0xD2 };
+    static const BYTE lim[] = { 0xC7,0x45,0xE4,0x14,0,0,0, 0xE8 };
+    if (!g_padMenus) { logf_("gamepad fix off (GamepadInStartMenu=0)"); return; }
+    if (memcmp((const void *)A_INPUT_USERS_LOAD, sig, sizeof sig) != 0) {
+        logf_("gamepad fix not active: unknown code");
+        return;
+    }
+    if (memcmp((const void *)A_LIMITER, lim, sizeof lim) == 0) {
+        g_origTimer = (void *)(A_LIMITER + 12 + *(LONG *)(A_LIMITER + 8));
+        write_rel(A_LIMITER + 7, 0xE8, (void *)stub_FrameTimer);
+    }
+    g_padOn = 1;
+    logf_("gamepad fix installed");
+}
+
+/* The game ties its main thread to processor 0, where it has to share with
+ * everything else that runs there. Under Wine the threads it starts inherit
+ * that, so half the game ends up on one core. */
+static void install_all_cores(void)
+{
+    static const BYTE sig[] = { 0x6A,0x01, 0xFF,0x15,0x58,0xB0,0x02,0x01, 0x50, 0xFF,0x15,0x5C,0xB0,0x02,0x01 };
+    BYTE nop[sizeof sig];
+    if (!g_allCores) { logf_("processor fix off (AllProcessorCores=0)"); return; }
+    if (memcmp((const void *)A_PIN_MAIN, sig, sizeof sig) != 0) {
+        logf_("processor fix not active: unknown code");
+        return;
+    }
+    memset(nop, 0x90, sizeof nop);
+    write_code(A_PIN_MAIN, nop, sizeof nop);
+    logf_("processor fix installed");
+}
+
+/* ------------------------------------------------------------------ */
+/* Save folder                                                         */
+/* The game asks for the Documents path in the Windows code page and   */
+/* ignores errors. Characters outside that code page become "?", which */
+/* is not a valid path, so nothing can be saved. The path stays exactly */
+/* as it was when it works; otherwise use the folder's short (8.3)     */
+/* name, or Public Documents when there is none.                       */
+/* ------------------------------------------------------------------ */
+static int save_dir_in(int csidl, char *out)
+{
+    WCHAR w[MAX_PATH + 48], s[MAX_PATH + 48];
+    BOOL lost = FALSE;
+    if (SHGetFolderPathW(NULL, csidl | CSIDL_FLAG_CREATE, NULL, 0, w) != S_OK || !w[0]) return 0;
+    wcscat(w, L"\\Disney Interactive Studios");
+    CreateDirectoryW(w, NULL);
+    wcscat(w, L"\\Toy Story 3\\");
+    CreateDirectoryW(w, NULL);
+    if (GetFileAttributesW(w) == INVALID_FILE_ATTRIBUTES) return 0;
+    /* the game adds "savedata\savedata_1" and has room for 255 characters */
+    if (WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, w, -1, out, 220, NULL, &lost) && !lost) return 1;
+    DWORD n = GetShortPathNameW(w, s, MAX_PATH);
+    lost = FALSE;
+    if (n && n < MAX_PATH &&
+        WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, s, -1, out, 220, NULL, &lost) && !lost) return 2;
+    return 0;
+}
+
+static void __cdecl hk_SaveDir(void)
+{
+    char dir[MAX_PATH];
+    int how = save_dir_in(CSIDL_PERSONAL, dir);
+    if (!how && save_dir_in(CSIDL_COMMON_DOCUMENTS, dir)) how = 3;
+    if (!how) { dir[0] = 0; how = 4; }                 /* as the original: game folder */
+    strcpy((char *)A_SAVE_DIR, dir);
+    static const char *const k_how[] = { "", "Documents", "Documents (short name)",
+                                         "Public Documents", "game folder" };
+    logf_("save folder: %s", k_how[how]);
+}
+
+static void install_save_dir(void)
+{
+    static const BYTE sig[] = { 0x55,0x8B,0xEC,0x81,0xEC,0x10,0x01,0,0, 0x89,0x8D,0xF0,0xFE,0xFF,0xFF,
+                                0x68,0x60,0xFE,0x0D,0x01 };
+    if (!g_fixSaveDir) { logf_("save folder fix off (FixSaveFolder=0)"); return; }
+    if (memcmp((const void *)A_SAVE_DIR_FN, sig, sizeof sig) != 0) {
+        logf_("save folder fix not active: unknown code");
+        return;
+    }
+    write_rel(A_SAVE_DIR_FN, 0xE9, (void *)hk_SaveDir);
+    if (*(char *)A_SAVE_DIR) hk_SaveDir();             /* installed late: path already made */
+    logf_("save folder fix installed");
+}
+
+/* ------------------------------------------------------------------ */
 /* Install                                                             */
 /* ------------------------------------------------------------------ */
 typedef struct { DWORD addr; const char *hex; } Sig;
@@ -959,6 +1374,10 @@ static void install(void)
     install_sound_fix();
     install_flicker_fix();
     install_frame_rate();
+    install_display();
+    install_pad();
+    install_all_cores();
+    install_save_dir();
 
     CreateThread(NULL, 0, save_thread, NULL, 0, NULL);
     logf_("installed (voice slider %.3f, gain %.3f)", (double)g_voicePos, (double)g_voiceGain);

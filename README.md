@@ -6,6 +6,9 @@ for the Complete Edition from 2026, which is a different game program.
 - **Frame rate:** no 50 fps limit, with the same jumps, mouse and speed.
 - **Flicker:** surfaces on characters no longer flicker through each other.
 - **Missing sounds:** the sounds that three Toy Box areas never play are back.
+- **Resolutions:** every size of your monitor, at its own refresh rate.
+- **Saving:** also works with special characters in the Windows user name.
+- **Gamepad:** also works on the title and profile screens.
 - **Voice Volume:** a separate slider in *Options > Sound Settings* for the
   voices, which are easily drowned out by the music and sound effects.
 
@@ -58,6 +61,21 @@ music bank and stay missing.
 - Surfaces on characters no longer flicker through each other far from the
   centre of a level. `FixFlicker=0` turns this off.
 
+### Resolutions, saving, gamepad and processor (new in 1.4.0)
+
+Each part can be turned off in `TS3VoiceVolume.ini` (0 = original behaviour):
+
+- `MoreResolutions`: the game offers at most eight sizes and never 1920x1080 or
+  higher. The mod adds all sizes of the monitor from 1280x720, eight per page
+  (`...` = next page), and uses the refresh rate of the desktop. New profiles
+  start at the desktop resolution with the best quality.
+- `FixSaveFolder`: the game saved nothing, without a warning, when the path of
+  the Documents folder has characters outside the Windows language setting.
+- `GamepadInStartMenu`: the title and profile screens only worked with the
+  mouse. Left stick or d-pad = cursor, A = click (XInput controllers).
+- `AllProcessorCores`: the game's main thread is no longer tied to the first
+  processor core.
+
 ### General
 
 - Game-TS3.exe is patched in memory only; the file on disk is not changed.
@@ -74,6 +92,10 @@ music bank and stay missing.
 
 ## Tested
 
+- 1.4.0 (resolutions, saving, gamepad, processor): Linux with Wine only, at
+  2560x1440 and 1920x1080, with an emulated Xbox 360 controller, in the menus,
+  the Toy Box town and the first story level. Not tested: Windows, a real
+  controller, several monitors.
 - 1.3.0 (frame rate and flicker): Linux with Wine only. Jumping, walking, the
   dash, riding Bullseye, the mouse and the aiming camera were measured at 50 fps
   and at higher rates up to about 200 fps. Not tested: Windows, controllers,

@@ -6,7 +6,7 @@ exe (for example the Steam version) or build on it. No game code is
 reproduced here; the addresses and byte signatures are the same ones
 `src/ts3voice.c` checks at runtime.
 
-Target: `Game-TS3.exe` 1.0, PE timestamp `0x4BF4A2ED` (2010-05-20), image
+Target: `Game-TS3.exe` 1.0, PE timestamp `0x4BF5052D` (2010-05-20), image
 base `0x400000`, no ASLR. All addresses below are virtual addresses in that
 exe.
 
@@ -203,6 +203,47 @@ surfaces is rounded. `SceneNearPlane` (`0x01267810`, 0.1) magnifies that error;
 the mod sets it to 0.4. A 32-bit depth buffer does not help, because the error is
 already in the vertex positions.
 
+### Resolutions (1.4.0)
+
+- `0x7DB7D0` builds the mode list from a table of 15 sizes (640x480 to
+  1600x900). It needs 75 or 60 Hz, 800 pixels or more in width, and stops after
+  eight. The save stores the resolution as an index into this list, so the mod
+  lets it run first and appends the monitor's other sizes.
+- An index that the original list does not have (mod removed) is harmless: the
+  game keeps its start size.
+- `0x7DBF40` (SetMode) is replaced: the original only asks for 75 or 60 Hz.
+- Card class (`device+0x260`): 2 needs pixel shader 4, which Direct3D 9 never
+  reports. The start sizes are at `0x10E23E8` `[aspect][class]`. The mod turns
+  class 1 into 2 and puts the desktop size in the class 2 entries.
+- The drop-down in Graphic Settings (`BaseMenuPC`) holds ten rows of 32 bytes at
+  `+0x2278` (count `+0x23B8`, hovered row `+0x23BC`, open `+0x23C0`), ignores
+  more and cannot scroll. Open, pick, text, add and row go through jumps at
+  `0x56E7A0`, `0x56E9E0`, `0x56DE50`, `0x59DA30` and `0x59DC80`; the mod
+  redirects those for paging. Open takes one stack argument that it ignores.
+
+### Save folder (1.4.0)
+
+`0x7BDA40` asks for the Documents path in the Windows code page and does not
+check the result. The mod asks for the Unicode path. It uses the same path when
+the code page can hold it, otherwise the short (8.3) name, otherwise Public
+Documents, otherwise the game folder.
+
+### Gamepad on the start screens (1.4.0)
+
+- Devices are assigned to player 1 when a profile is loaded (input manager
+  `0x1286CA8`, vtable `+0x68` = number of assigned players). The title handler
+  `0x55D190` looks for Start on every device, but on PC only checks device 0,
+  the keyboard. The profile and portrait screens only have mouse buttons.
+- Until a player is assigned, the mod reads XInput once per frame, moves the
+  mouse cursor and sends a click for A.
+- The names of the axes in the gamepad settings look swapped (*Leftward* =
+  `AXIS LX +`), but the direction in the game is right.
+
+### Processor cores (1.4.0)
+
+`0x7CF5F8`: `SetThreadAffinityMask(GetCurrentThread(), 1)` for the main thread;
+the mod removes the call. Under Wine, five later threads inherited the mask.
+
 ### Default levels and settings
 
 `CGameSettings` holds the options. Offsets used: `+0x08` music volume,
@@ -236,6 +277,10 @@ starting with width and height. Written to `[Display] Modes` and
 ## Not established
 
 - The Steam exe has not been examined.
+- Reported online but not reproduced, and not fixed: inverted controls in the
+  town, crashes after some time, and the "Cactus field goal" mission that cannot
+  be finished (its links are complete and nearly the same as in the console
+  version of the town).
 - The game's other dialog-volume modulation (values other than 1 and 0
   passed to the dialog category, for example while cutscenes play) is
   passed through unchanged; what exactly triggers each value was not

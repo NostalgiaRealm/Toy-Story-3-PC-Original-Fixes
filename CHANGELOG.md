@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.4.0 (not released yet)
+
+- New: all resolutions of the monitor. The game only knows 15 sizes up to
+  1600x900 and stops after the first eight that fit, so 1920x1080 and higher
+  were never offered. The list in *Graphic Settings* now shows eight sizes per
+  page, with the shape of the monitor first; `...` opens the next page.
+- New: full screen uses the refresh rate of the desktop. The game always asked
+  for 75 or 60 Hz.
+- New: a new profile starts at the desktop resolution with the best quality.
+  The game keeps those defaults for a kind of graphics card that it can never
+  detect. Existing profiles keep their settings.
+- New: saving works when the Documents folder has characters that Windows'
+  language setting cannot show (for example a Cyrillic user name on a Western
+  system). The game then started normally but saved nothing, without a warning.
+  Without a usable Documents folder, saves go to Public Documents.
+- New: the gamepad works on the title and profile screens and for the question
+  "keyboard or gamepad?": left stick or d-pad moves the cursor, A clicks. The
+  game only listened to the mouse there. For XInput (Xbox) controllers.
+- New: the game may use all processor cores. It tied its main thread to the
+  first core. Under Wine more threads followed; there the slowest 1% of frames
+  went from 13-15 ms to 10-11 ms. The average frame rate stayed the same.
+- New ini settings `MoreResolutions`, `GamepadInStartMenu`, `AllProcessorCores`
+  and `FixSaveFolder` (default 1; 0 = original behaviour). An existing
+  `TS3VoiceVolume.ini` can stay as it is.
+- TS3Settings: unchanged.
+
 ## 1.3.0 (2026-12-27)
 
 - The project is now called *Toy Story 3 PC Original Fixes* (was: Toy Story 3 Voice
