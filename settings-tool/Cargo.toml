@@ -3,7 +3,7 @@ name = "ts3settings"
 version = "1.1.0"
 edition = "2021"
 description = "Toy Story 3 (PC, 2010) settings editor: resolution, graphics, sound, voice volume, controls and key bindings outside the game"
-license = "MIT"
+license = "0BSD"
 
 [[bin]]
 name = "TS3Settings"

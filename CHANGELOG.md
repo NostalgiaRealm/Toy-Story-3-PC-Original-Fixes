@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.4.0 (not released yet)
+## 1.4.0 (2026-12-30)
 
 - New: all resolutions of the monitor. The game only knows 15 sizes up to
   1600x900 and stops after the first eight that fit, so 1920x1080 and higher
@@ -25,6 +25,7 @@
   and `FixSaveFolder` (default 1; 0 = original behaviour). An existing
   `TS3VoiceVolume.ini` can stay as it is.
 - TS3Settings: unchanged.
+- License: 0BSD instead of MIT, for the mod and TS3Settings.
 
 ## 1.3.0 (2026-12-27)
 

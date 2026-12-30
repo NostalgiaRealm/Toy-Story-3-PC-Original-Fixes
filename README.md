@@ -143,7 +143,8 @@ assistant (Claude) and tested by hand (REAL AI rating: Level 5, Full AI).
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Ultimate ASI Loader © ThirteenAG (MIT).
+0BSD, see [LICENSE](LICENSE); versions up to 1.3.0 were released under MIT.
+Ultimate ASI Loader © ThirteenAG (MIT).
 TS3Settings uses open-source Rust crates; their licenses are listed in
 `THIRD-PARTY-LICENSES.txt` in the release. Toy Story 3: The Video Game is
 © Disney / Pixar.
